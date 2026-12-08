@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Fund Report Automation</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 960px; margin: 2rem auto; padding: 0 1rem; color: #1b2a3a; }
+    h1 { margin-bottom: .2rem; }
+    .muted { color: #5b6b7b; }
+    .card { border: 1px solid #d5dde5; border-radius: 8px; padding: 1rem; margin: 1rem 0; }
+    label { display: block; margin: .6rem 0 .2rem; font-weight: 600; }
+    input[type=text], input[type=number] { padding: .4rem; width: 14rem; }
+    button { padding: .5rem 1rem; margin: .8rem .5rem 0 0; cursor: pointer; }
+    table { border-collapse: collapse; width: 100%; font-size: .9rem; }
+    th, td { border: 1px solid #d5dde5; padding: .4rem .6rem; text-align: right; }
+    th:first-child, td:first-child { text-align: left; }
+    .error { color: #b00020; font-weight: 600; }
+    .notes li { margin: .2rem 0; }
+  </style>
+</head>
+<body>
+  <div id="root"></div>
+
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.5/babel.min.js"></script>
+  <script type="text/babel">
+    const { useState, useEffect } = React;
+
+    const pct = (x) => (x === null || x === undefined ? "-" : (x * 100).toFixed(2) + "%");
+    const num = (x) => (x === null || x === undefined ? "-" : x.toFixed(2));
+
+    function MetricsTable({ rows }) {
+      const hasExcess = rows.length > 0 && "excess_return" in rows[0];
+      return (
+        <table>
+          <thead>
+            <tr>
+              <th>Fund</th><th>Total return</th><th>CAGR</th><th>Volatility</th>
+              <th>Sharpe</th><th>Max drawdown</th>{hasExcess && <th>vs benchmark</th>}
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((r) => (
+              <tr key={r.fund}>
+                <td>{r.fund}</td><td>{pct(r.total_return)}</td><td>{pct(r.cagr)}</td>
+                <td>{pct(r.volatility)}</td><td>{num(r.sharpe)}</td><td>{pct(r.max_drawdown)}</td>
+                {hasExcess && <td>{pct(r.excess_return)}</td>}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      );
+    }
+
+    function App() {
+      const [file, setFile] = useState(null);
+      const [riskFree, setRiskFree] = useState("0");
+      const [benchmark, setBenchmark] = useState("");
+      const [codes, setCodes] = useState("");
+      const [runs, setRuns] = useState([]);
+      const [result, setResult] = useState(null);
+      const [error, setError] = useState("");
+      const [busy, setBusy] = useState(false);
+
+      async function loadRuns() {
+        try {
+          const res = await fetch("/api/runs?limit=10");
+          if (res.ok) setRuns((await res.json()).runs);
+        } catch (e) { /* history is optional */ }
+      }
+      useEffect(() => { loadRuns(); }, []);
+
+      const hasInput = () => Boolean(file) || codes.trim() !== "";
+
+      const buildForm = () => {
+        const fd = new FormData();
+        if (file) fd.append("file", file);        // a file wins over scheme codes
+        else fd.append("scheme_codes", codes);
+        fd.append("risk_free_pct", riskFree);
+        fd.append("benchmark", benchmark);
+        return fd;
+      };
+
+      async function calculate() {
+        setError(""); setResult(null);
+        if (!hasInput()) { setError("Choose a CSV file or enter scheme codes."); return; }
+        setBusy(true);
+        try {
+          const res = await fetch("/api/metrics", { method: "POST", body: buildForm() });
+          const body = await res.json();
+          if (!res.ok) throw new Error(body.error || "Request failed");
+          setResult(body);
+          loadRuns();
+        } catch (e) { setError(e.message); }
+        setBusy(false);
+      }
+
+      async function download(format) {
+        setError("");
+        if (!hasInput()) { setError("Choose a CSV file or enter scheme codes."); return; }
+        setBusy(true);
+        try {
+          const res = await fetch("/api/report?format=" + format, { method: "POST", body: buildForm() });
+          if (!res.ok) throw new Error((await res.json()).error || "Request failed");
+          const blob = await res.blob();
+          const a = document.createElement("a");
+          a.href = URL.createObjectURL(blob);
+          a.download = "fund_performance_report." + format;
+          a.click();
+          URL.revokeObjectURL(a.href);
+          loadRuns();
+        } catch (e) { setError(e.message); }
+        setBusy(false);
+      }
+
+      return (
+        <div>
+          <h1>Fund Report Automation</h1>
+          <p className="muted">
+            Upload monthly NAV data (columns: date, fund, nav), or enter Indian mutual fund
+            scheme codes to pull NAVs from the public MFapi.in API, to get performance
+            metrics and an auto-generated Word or PowerPoint report.
+          </p>
+
+          <div className="card">
+            <label>NAV data (CSV)</label>
+            <input type="file" accept=".csv" onChange={(e) => setFile(e.target.files[0])} />
+            <label>Or MFapi.in scheme codes (comma separated, max 5; ignored if a file is chosen)</label>
+            <input type="text" placeholder="e.g. 120503, 100822" value={codes}
+                   onChange={(e) => setCodes(e.target.value)} />
+            <label>Risk-free rate (% per year)</label>
+            <input type="number" step="0.1" value={riskFree} onChange={(e) => setRiskFree(e.target.value)} />
+            <label>Benchmark (optional: fund name from the CSV, or one of the scheme codes)</label>
+            <input type="text" value={benchmark} onChange={(e) => setBenchmark(e.target.value)} />
+            <div>
+              <button disabled={busy} onClick={calculate}>Calculate metrics</button>
+              <button disabled={busy} onClick={() => download("docx")}>Download Word report</button>
+              <button disabled={busy} onClick={() => download("pptx")}>Download PowerPoint report</button>
+            </div>
+          </div>
+
+          {error && <p className="error">{error}</p>}
+
+          {runs.length > 0 && (
+            <div className="card">
+              <h3>Recent runs (saved in the database)</h3>
+              <table>
+                <thead><tr><th>ID</th><th>When (UTC)</th><th>Source</th><th>Input</th><th>Funds</th></tr></thead>
+                <tbody>
+                  {runs.map((r) => (
+                    <tr key={r.id}>
+                      <td>{r.id}</td><td>{(r.created_at || "").slice(0, 19).replace("T", " ")}</td>
+                      <td>{r.source}</td><td>{r.label}</td><td>{r.funds}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          {result && (
+            <div className="card">
+              <h2>Performance summary</h2>
+              <MetricsTable rows={result.metrics} />
+              <h3>Data quality notes</h3>
+              {result.data_quality_notes.length === 0
+                ? <p>No data quality issues found.</p>
+                : <ul className="notes">{result.data_quality_notes.map((n, i) => <li key={i}>{n}</li>)}</ul>}
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    ReactDOM.createRoot(document.getElementById("root")).render(<App />);
+  </script>
+</body>
+</html>
