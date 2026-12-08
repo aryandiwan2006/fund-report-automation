@@ -1,0 +1,1 @@
+"""Fund performance report automation."""
